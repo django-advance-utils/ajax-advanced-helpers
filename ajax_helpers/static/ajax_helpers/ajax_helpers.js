@@ -229,7 +229,22 @@ if (typeof ajax_helpers === 'undefined') {
                     failed(response, 'status');
                     return;
                 }
-                return dispatch_fetch(response, config.success || from_django, config.response_type, function () {
+                // The response's own commands, when the caller gave no success (post_json puts
+                // from_django in its place, and get_content always passes it): one that throws is
+                // reported as 'commands', as post_data does. A caller's own success that throws is
+                // only logged, by the catch below.
+                var success = config.success || from_django;
+                if (success === from_django) {
+                    success = function (body, status, xhr) {
+                        try {
+                            from_django(body, status, xhr);
+                        } catch (e) {
+                            console.error(e);
+                            failed(response, 'commands');
+                        }
+                    };
+                }
+                return dispatch_fetch(response, success, config.response_type, function () {
                     if (timed_out) {
                         failed(null, 'timeout');
                     } else {

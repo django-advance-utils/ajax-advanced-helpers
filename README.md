@@ -926,8 +926,8 @@ ajax_helpers.post_json({
 })
 ```
 
-`error(response, reason)` is called once whenever `success` is not, after the busy flag and the wait
-cursor are cleared:
+`error(response, reason)` is called once whenever the response is not handled to the end, after the busy
+flag and the wait cursor are cleared:
 
 | `reason` | `response` | When |
 |----------|------------|------|
@@ -935,13 +935,18 @@ cursor are cleared:
 | `'body'` | the response | The server answered, but the body could not be parsed, or the connection dropped while it was read |
 | `'timeout'` | `null` | The timeout ran out, before or while the body was read |
 | `'network'` | `null` | No answer: offline, refused, or the connection dropped |
-| `'commands'` | the response | `post_data` and `send_form` only: the response was read, but one of its commands threw |
+| `'commands'` | the response | The response was read, but one of its commands threw (see below) |
 
 None of these prove the server did nothing: a timeout or a dropped connection can come after it has
-saved. Send the request again only if the handler is safe to repeat. If `success` itself throws, the
-exception is logged to the console and `error` is not called (`post_data` and `send_form` have no `success`
-of their own: a command that throws there is logged and reported as `'commands'`); so is an exception thrown by `error`. Without `error` a failure is handled
-as before.
+saved. Send the request again only if the handler is safe to repeat. If a `success` you pass throws, the
+exception is logged to the console and `error` is not called; so is an exception thrown by `error`. Without
+`error` a failure is handled as before.
+
+`'commands'` is reported wherever the response's commands are run for you: `post_data`, `send_form`,
+`get_content`, and `post_json` without a `success`. The exception is logged as well. The commands before
+the one that threw have run and the ones after it have not, so the page may be part-updated: the server
+has answered, and has probably done what was asked. A command that `process_commands` holds back while
+the page is busy runs later, outside the request, and a throw there is only logged.
 
 The response is a fetch `Response` from `post_json` and `get_content`, and the `XMLHttpRequest`
 from `post_data` and `send_form`. Only `.status` reads the same on both.
