@@ -288,6 +288,8 @@ if (typeof ajax_helpers === 'undefined') {
                 if (xhr.status >= 200 && xhr.status < 300) {
                     dispatch_xhr(xhr, from_django, function () {
                         failed(xhr, 'body');
+                    }, function () {
+                        failed(xhr, 'commands');
                     });
                 } else {
                     failed(xhr, 'status');
@@ -306,7 +308,10 @@ if (typeof ajax_helpers === 'undefined') {
             }
         }
 
-        function dispatch_xhr(xhr, success, body_failed) {
+        // A command that throws while the response is processed is reported to commands_failed,
+        // when there is one: post_data's caller may be holding its form until the response, and
+        // without being told it would hold it for good.
+        function dispatch_xhr(xhr, success, body_failed, commands_failed) {
             var content_type = xhr.getResponseHeader('Content-Type') || '';
             var body;
             try {
@@ -324,8 +329,12 @@ if (typeof ajax_helpers === 'undefined') {
             try {
                 success(body, 'success', xhr);
             } catch (e) {
-                ajax_error();
                 console.error(e);
+                if (commands_failed) {
+                    commands_failed();
+                } else {
+                    ajax_error();
+                }
             }
         }
 
