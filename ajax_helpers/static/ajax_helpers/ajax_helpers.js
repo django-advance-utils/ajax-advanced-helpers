@@ -84,6 +84,125 @@ if (typeof ajax_helpers === 'undefined') {
             ajax_helpers.ajax_busy = false;
         }
 
+        // Set as the page starts to unload: a request still in flight then fails with no answer, and that is the
+        // user leaving, not something to tell them about. A page that asks before it is left may be stayed on, so
+        // that flag lapses if the page is still here a second later. pagehide is the page actually going, and holds
+        // until the page is shown again (back from the browser's back-forward cache).
+        var leaving = false;
+        var hidden = false;
+        window.addEventListener('beforeunload', function () {
+            leaving = true;
+            window.setTimeout(function () {
+                leaving = false;
+            }, 1000);
+        });
+        window.addEventListener('pagehide', function () {
+            hidden = true;
+        });
+        window.addEventListener('pageshow', function () {
+            hidden = false;
+        });
+
+        // A request failed and its caller passed no error of its own. The page has been freed; without this nothing
+        // else was shown, so a button press or a form post that got an error, ran out of time or lost its
+        // connection looked as if it had never been made.
+        function failed_unhandled(response, reason, method, url) {
+            if (leaving || hidden || typeof ajax_helpers.request_failed !== 'function') {
+                return;
+            }
+            try {
+                ajax_helpers.request_failed(response, reason, {method: String(method).toLowerCase(), url: String(url)});
+            } catch (e) {
+                console.error(e);
+            }
+        }
+
+        // The default for ajax_helpers.request_failed: a notice saying which failure it was. A page can replace it
+        // to word the notice its own way, or with a function that does nothing to show none.
+        function request_failed(response, reason, request) {
+            var status = response ? response.status : 0;
+            console.warn('ajax_helpers: ' + request.method.toUpperCase() + ' ' + request.url + ' failed: ' +
+                (reason === 'status' ? 'error ' + status : reason));
+            show_notice(failure_message(status, reason, request.method));
+        }
+
+        // A post that fails once it is sent may have been done all the same: a timeout or a dropped connection can
+        // come after the server has saved, and 'body' and 'commands' come after it has answered. Those never
+        // suggest sending it again. A get can always be tried again. An error status is not named: the number
+        // means nothing to the user, and the console line above has it. 413 is the one they can act on.
+        function failure_message(status, reason, method) {
+            if (reason === 'status' && status === 413) {
+                return 'This is too large to send.';
+            }
+            if (reason === 'status' && status) {
+                return 'Something went wrong. Please try again.';
+            }
+            if (method === 'get') {
+                if (reason === 'timeout') {
+                    return 'No answer came in time. Please try again.';
+                }
+                if (reason === 'body' || reason === 'commands') {
+                    return 'The answer could not be shown. Please try again.';
+                }
+                return 'The server could not be reached. Check your connection and try again.';
+            }
+            if (reason === 'timeout') {
+                return 'No answer came in time, so this may or may not have been done. ' +
+                    'Refresh the page to see where it stands.';
+            }
+            if (reason === 'body' || reason === 'commands') {
+                return 'This was sent, but its answer could not be shown. Refresh the page to see where it stands.';
+            }
+            return 'The connection was lost, so this may or may not have been done. ' +
+                'Refresh the page to see where it stands.';
+        }
+
+        // The library's own toast, built here rather than from the server, since it is the server that failed. One
+        // of each message, and only the newest few: a request repeated on a timer while the server is down keeps
+        // its one notice up rather than stacking another each time. A notice stays until it is closed, as it may
+        // come long after the click that caused it. The message goes in as text, never as html.
+        var max_notices = 3;
+
+        function show_notice(message) {
+            if (!document.body) {
+                on_ready(function () {
+                    show_notice(message);
+                });
+                return;
+            }
+            var container = document.getElementById('ah-notices');
+            if (!container) {
+                container = document.createElement('div');
+                container.id = 'ah-notices';
+                // Placed inline, as toast_commands places its container, so it is placed with no stylesheet
+                // ({% init_ajax %} loads the script alone). Above Bootstrap's own layers and a stack of modals.
+                container.style.cssText = 'position: fixed; top: 10px; right: 10px; z-index: 2000; ' +
+                    'max-width: calc(100% - 20px);';
+                document.body.appendChild(container);
+            }
+            var shown = container.querySelectorAll('.ah-toast-content');
+            for (var i = 0; i < shown.length; i++) {
+                if (shown[i].textContent === message) {
+                    return;
+                }
+            }
+            var notice = document.createElement('div');
+            notice.className = 'ah-toast ah-show ah-request-failed';
+            notice.setAttribute('role', 'alert');
+            notice.innerHTML = '<div class="ah-toast-body toast-danger"><div class="ah-toast-flex">' +
+                '<div class="ah-toast-content"></div>' +
+                '<button type="button" class="ah-close ah-close-sm" aria-label="Close">&times;</button>' +
+                '</div></div>';
+            notice.querySelector('.ah-toast-content').textContent = message;
+            notice.querySelector('.ah-close').addEventListener('click', function () {
+                notice.remove();
+            });
+            container.appendChild(notice);
+            while (container.children.length > max_notices) {
+                container.removeChild(container.firstElementChild);
+            }
+        }
+
         function send_form(form_id, extra_data, timeout, options) {
             if (timeout === undefined) {
                 var timeout = 0
@@ -222,7 +341,11 @@ if (typeof ajax_helpers === 'undefined') {
             function failed(response, reason) {
                 stop_timer();
                 ajax_error();
-                if (config.error) config.error(response, reason);
+                if (config.error) {
+                    config.error(response, reason);
+                } else {
+                    failed_unhandled(response, reason, method, config.url);
+                }
             }
             fetch(config.url, init).then(function (response) {
                 if (!response.ok) {
@@ -292,7 +415,10 @@ if (typeof ajax_helpers === 'undefined') {
             var on_error = options !== undefined ? options.error : undefined;
             function failed(response, reason) {
                 ajax_error();
-                if (!on_error) return;
+                if (!on_error) {
+                    failed_unhandled(response, reason, 'post', url);
+                    return;
+                }
                 try {
                     on_error(response, reason);
                 } catch (e) {
@@ -603,6 +729,10 @@ if (typeof ajax_helpers === 'undefined') {
                             }
                             tip.addEventListener('mouseenter', keep_tooltip);
                             tip.addEventListener('mouseleave', remove_tooltip_soon);
+                        },
+                        // A tooltip that fails shows nothing, as before: it was asked for by a pointer passing
+                        // over, which may have left already, and a notice would outlast the hover.
+                        error: function () {
                         }
                     });
                 });
@@ -1083,6 +1213,7 @@ if (typeof ajax_helpers === 'undefined') {
             file_info,
             drag_drop,
             drag_drop_files,
+            request_failed,
         }
     }()
 }
