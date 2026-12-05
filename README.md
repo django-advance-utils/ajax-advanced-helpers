@@ -939,8 +939,9 @@ flag and the wait cursor are cleared:
 
 None of these prove the server did nothing: a timeout or a dropped connection can come after it has
 saved. Send the request again only if the handler is safe to repeat. If a `success` you pass throws, the
-exception is logged to the console and `error` is not called; so is an exception thrown by `error`. Without
-`error` a failure is handled as before.
+exception is logged to the console and `error` is not called; so is an exception thrown by `error`.
+
+Without `error` the user is told: see [`ajax_helpers.request_failed`](#ajax_helpersrequest_failedresponse-reason-request).
 
 `'commands'` is reported wherever the response's commands are run for you: `post_data`, `send_form`,
 `get_content`, and `post_json` without a `success`. The exception is logged as well. The commands before
@@ -950,6 +951,37 @@ the page is busy runs later, outside the request, and a throw there is only logg
 
 The response is a fetch `Response` from `post_json` and `get_content`, and the `XMLHttpRequest`
 from `post_data` and `send_form`. Only `.status` reads the same on both.
+
+### `ajax_helpers.request_failed(response, reason, request)`
+
+Called when a request made by `post_json`, `get_content`, `post_data` or `send_form` fails and its
+caller passed no `error`, after the busy flag and the wait cursor are cleared. `response` and `reason`
+are as for `error` above; `request` is `{method, url}`, the method in lower case. A tooltip's request
+is the exception: one that fails shows nothing.
+
+The default shows a notice in the top right corner saying which failure it was, in the library's own
+toast (`.ah-toast`, with the `.toast-danger` body), and logs a line to the console:
+
+| `reason` | A post | A get |
+|----------|--------|-------|
+| `'status'` | Something went wrong (error 500). Please try again. | the same |
+| `'status'`, 413 | This is too large to send. | |
+| `'timeout'` | No answer came in time, so this may or may not have been done. Refresh the page to see where it stands. | No answer came in time. Please try again. |
+| `'network'` | The connection was lost, so this may or may not have been done. Refresh the page to see where it stands. | The server could not be reached. Check your connection and try again. |
+| `'body'`, `'commands'` | This was sent, but its answer could not be shown. Refresh the page to see where it stands. | The answer could not be shown. Please try again. |
+
+A post is never offered as safe to send again once it may have reached the server. A notice stays until
+it is closed. One already showing is not shown twice, so a request repeated on a timer while the server
+is down keeps one notice up, and at most three are shown at once. Nothing is shown for a request that
+fails because the page is being left.
+
+Replace it to word the notice your own way, or with a function that does nothing to show none:
+
+```javascript
+ajax_helpers.request_failed = function (response, reason, request) {
+    my_page.show_error(reason === 'status' ? 'Error ' + response.status : 'Not saved: ' + reason);
+};
+```
 
 ### `ajax_helpers.send_form(form_id, extra_data, timeout, options)`
 
@@ -1076,6 +1108,7 @@ self.add_command('my_command', data='hello')
 | `.drag_highlight` | Light blue background applied during drag-over |
 | `.upload-dropzone` | Styled drag-and-drop zone |
 | `.toast-danger`, `.toast-primary`, etc. | Bootstrap toast colour variants |
+| `#ah-notices`, `.ah-request-failed` | The container of the notices `request_failed` shows, and each notice |
 
 ---
 
