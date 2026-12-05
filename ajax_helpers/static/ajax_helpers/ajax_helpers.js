@@ -128,13 +128,14 @@ if (typeof ajax_helpers === 'undefined') {
 
         // A post that fails once it is sent may have been done all the same: a timeout or a dropped connection can
         // come after the server has saved, and 'body' and 'commands' come after it has answered. Those never
-        // suggest sending it again. A get can always be tried again.
+        // suggest sending it again. A get can always be tried again. An error status is not named: the number
+        // means nothing to the user, and the console line above has it. 413 is the one they can act on.
         function failure_message(status, reason, method) {
             if (reason === 'status' && status === 413) {
                 return 'This is too large to send.';
             }
             if (reason === 'status' && status) {
-                return 'Something went wrong (error ' + status + '). Please try again.';
+                return 'Something went wrong. Please try again.';
             }
             if (method === 'get') {
                 if (reason === 'timeout') {

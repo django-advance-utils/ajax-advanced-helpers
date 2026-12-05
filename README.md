@@ -960,11 +960,12 @@ are as for `error` above; `request` is `{method, url}`, the method in lower case
 is the exception: one that fails shows nothing.
 
 The default shows a notice in the top right corner saying which failure it was, in the library's own
-toast (`.ah-toast`, with the `.toast-danger` body), and logs a line to the console:
+toast (`.ah-toast`, with the `.toast-danger` body), and logs a line to the console. An error status is
+named only in the console line, as the number means nothing to the user:
 
 | `reason` | A post | A get |
 |----------|--------|-------|
-| `'status'` | Something went wrong (error 500). Please try again. | the same |
+| `'status'` | Something went wrong. Please try again. | the same |
 | `'status'`, 413 | This is too large to send. | |
 | `'timeout'` | No answer came in time, so this may or may not have been done. Refresh the page to see where it stands. | No answer came in time. Please try again. |
 | `'network'` | The connection was lost, so this may or may not have been done. Refresh the page to see where it stands. | The server could not be reached. Check your connection and try again. |
