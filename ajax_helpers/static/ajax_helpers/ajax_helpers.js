@@ -846,16 +846,27 @@ if (typeof ajax_helpers === 'undefined') {
         }
 
         // The commands that post, which take quiet: a command from the server cannot carry an error function.
-        var posting_commands = ['ajax_post', 'element_count', 'get_attr'];
+        var posting_commands = ['ajax_post', 'element_count', 'get_attr', 'send_form'];
 
         // A timer's posts are not something the user did, and one that fails is made again at the next tick, so they
         // are quiet unless a command says otherwise: a server down for a moment (a restart, a laptop waking) does not
-        // put up a notice on every page that polls it.
+        // put up a notice on every page that polls it. That goes for the posts in the commands a tick runs in turn
+        // (if_selector's, a timeout's), but not for those an `on` binds: they run when the user acts. Copies are
+        // returned, so the timer's own commands are run afresh at each tick and never changed.
         function quiet_by_default(command) {
-            if (posting_commands.indexOf(command.function) === -1 || command.quiet !== undefined) {
+            if (command.function === 'on') {
                 return command;
             }
-            return Object.assign({}, command, {quiet: true});
+            var quieter = {};
+            if (posting_commands.indexOf(command.function) !== -1 && command.quiet === undefined) {
+                quieter.quiet = true;
+            }
+            ['commands', 'else_commands'].forEach(function (key) {
+                if (Array.isArray(command[key])) {
+                    quieter[key] = command[key].map(quiet_by_default);
+                }
+            });
+            return Object.keys(quieter).length ? Object.assign({}, command, quieter) : command;
         }
 
         var command_functions = {
@@ -908,7 +919,11 @@ if (typeof ajax_helpers === 'undefined') {
             },
 
             send_form: function(command){
-                ajax_helpers.send_form(command.form_id, command)
+                // The command's own keys go with the form, as they always have, apart from quiet: that is the
+                // library's, not the server's.
+                var extra_data = Object.assign({}, command);
+                delete extra_data.quiet;
+                ajax_helpers.send_form(command.form_id, extra_data, 0, {quiet: command.quiet})
             },
 
             onload: function (command) {

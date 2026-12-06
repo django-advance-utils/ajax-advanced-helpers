@@ -499,9 +499,11 @@ self.add_page_command('timer', interval=5000, commands=[
 | `always` | bool | Run even when the tab is not visible |
 | `store` | string | Name for the timer (for later clearing) |
 
-The posts its `ajax_post`, `element_count` and `get_attr` commands make are quiet: one that fails shows
-nothing, and the next tick posts again. A server down for a moment does not put up a notice on every page
-that polls it. Give a command `quiet=False` to have the user told (see
+The posts its `ajax_post`, `element_count`, `get_attr` and `send_form` commands make are quiet: one that
+fails shows nothing, and the next tick posts again. A server down for a moment does not put up a notice on
+every page that polls it. That includes the posts in the `commands` and `else_commands` a tick runs, such
+as an `if_selector`'s or a `timeout`'s, but not those an `on` binds, which run when the user acts. Give a
+command `quiet=False` to have the user told (see
 [`ajax_helpers.request_failed`](#ajax_helpersrequest_failedresponse-reason-request)).
 
 #### `clear_timers`
@@ -581,7 +583,7 @@ self.add_command('ajax_post', url='/api/action/', data={'key': 'value'})
 |-----------|------|-------------|
 | `url` | string | Target URL |
 | `data` | dict | JSON data to send |
-| `quiet` | bool | Show nothing if it fails (as `post_json`'s `quiet`); `element_count` and `get_attr` take it too |
+| `quiet` | bool | Show nothing if it fails (as `post_json`'s `quiet`); `element_count`, `get_attr` and `send_form` take it too |
 
 #### `send_form`
 Submit a form via AJAX.
@@ -589,6 +591,8 @@ Submit a form via AJAX.
 ```python
 self.add_command('send_form', form_id='my-form')
 ```
+
+The command's other keys are posted with the form. `quiet` is not: it is the library's, as for `ajax_post`.
 
 ### File Operations
 
@@ -998,11 +1002,13 @@ before it is left when the user stays.
 Not every request is worth a notice: one that only reads (a preview, a search as you type) or one made
 in the background. Those pass `quiet: true` (to `post_json`, or in `post_data`'s and `send_form`'s
 `options`), or an `error` of their own, which can do nothing. A tooltip's request is quiet, and so are
-the posts a [`timer`](#timer) and [`{% ajax_timer %}`](#-ajax_timer-) make.
+the posts a [`timer`](#timer)'s commands make (as its section says) and those of
+[`{% ajax_timer %}`](#-ajax_timer-).
 
 ```javascript
 ajax_helpers.post_json({data: {button: 'preview'}, quiet: true})
-ajax_helpers.get_content(url, false, function () {})
+// get_content takes no options: its third argument is its error. The second is still store.
+ajax_helpers.get_content(url, true, function () {})
 ```
 
 Replace `request_failed` to word the notice your own way, or with a function that does nothing to show
