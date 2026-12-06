@@ -84,36 +84,61 @@ if (typeof ajax_helpers === 'undefined') {
             ajax_helpers.ajax_busy = false;
         }
 
-        // Set as the page starts to unload: a request still in flight then fails with no answer, and that is the
-        // user leaving, not something to tell them about. A page that asks before it is left may be stayed on, so
-        // that flag lapses if the page is still here a second later. pagehide is the page actually going, and holds
-        // until the page is shown again (back from the browser's back-forward cache).
-        var leaving = false;
+        // A request still in flight when the page is left fails with no answer, and that is the user leaving, not
+        // something to tell them about. pagehide is the page going: from then on nothing is shown, until the page is
+        // shown again (back from the browser's back-forward cache). A browser may stop the page's requests as soon
+        // as the leave starts, before pagehide, so a failure in the few seconds after beforeunload is held, and shown
+        // only if the page is still here once they are up. beforeunload also comes for a download link, and for a
+        // page that asks before it is left and is stayed on: a real failure there is shown late rather than lost.
+        var leave_hold_ms = 3000;
+        var leaving = null;
+        var held = [];
         var hidden = false;
         window.addEventListener('beforeunload', function () {
-            leaving = true;
-            window.setTimeout(function () {
-                leaving = false;
-            }, 1000);
+            if (leaving) {
+                clearTimeout(leaving);
+            }
+            leaving = window.setTimeout(function () {
+                leaving = null;
+                var failures = held;
+                held = [];
+                if (!hidden) {
+                    failures.forEach(function (failure) {
+                        failure();
+                    });
+                }
+            }, leave_hold_ms);
         });
         window.addEventListener('pagehide', function () {
             hidden = true;
+            held = [];
         });
         window.addEventListener('pageshow', function () {
             hidden = false;
         });
 
-        // A request failed and its caller passed no error of its own. The page has been freed; without this nothing
-        // else was shown, so a button press or a form post that got an error, ran out of time or lost its
-        // connection looked as if it had never been made.
+        // A request failed and its caller passed no error of its own and did not ask to be quiet. The page has been
+        // freed; without this nothing else was shown, so a button press or a form post that got an error, ran out of
+        // time or lost its connection looked as if it had never been made.
         function failed_unhandled(response, reason, method, url) {
-            if (leaving || hidden || typeof ajax_helpers.request_failed !== 'function') {
+            if (hidden) {
                 return;
             }
-            try {
-                ajax_helpers.request_failed(response, reason, {method: String(method).toLowerCase(), url: String(url)});
-            } catch (e) {
-                console.error(e);
+            var request = {method: String(method).toLowerCase(), url: String(url)};
+            function report() {
+                if (typeof ajax_helpers.request_failed !== 'function') {
+                    return;
+                }
+                try {
+                    ajax_helpers.request_failed(response, reason, request);
+                } catch (e) {
+                    console.error(e);
+                }
+            }
+            if (leaving) {
+                held.push(report);
+            } else {
+                report();
             }
         }
 
@@ -126,18 +151,20 @@ if (typeof ajax_helpers === 'undefined') {
             show_notice(failure_message(status, reason, request.method));
         }
 
-        // A post that fails once it is sent may have been done all the same: a timeout or a dropped connection can
-        // come after the server has saved, and 'body' and 'commands' come after it has answered. Those never
-        // suggest sending it again. A get can always be tried again. An error status is not named: the number
-        // means nothing to the user, and the console line above has it. 413 is the one they can act on.
+        // A post that fails once it is sent may have been done all the same: a 5xx (a proxy's 502 or 504 often comes
+        // while the server is still saving), a timeout or a dropped connection can come after the server has saved,
+        // and 'body' and 'commands' come after it has answered. Those never suggest sending it again. A 4xx is the
+        // server refusing it, and sending it again would be refused too. A get can always be tried again. An error
+        // status is not named: the number means nothing to the user, and the console line above has it. 413 is the
+        // one they can act on.
         function failure_message(status, reason, method) {
             if (reason === 'status' && status === 413) {
                 return 'This is too large to send.';
             }
-            if (reason === 'status' && status) {
-                return 'Something went wrong. Please try again.';
-            }
             if (method === 'get') {
+                if (reason === 'status') {
+                    return 'Something went wrong. Please try again.';
+                }
                 if (reason === 'timeout') {
                     return 'No answer came in time. Please try again.';
                 }
@@ -145,6 +172,13 @@ if (typeof ajax_helpers === 'undefined') {
                     return 'The answer could not be shown. Please try again.';
                 }
                 return 'The server could not be reached. Check your connection and try again.';
+            }
+            if (reason === 'status' && status >= 400 && status < 500) {
+                return 'This could not be done.';
+            }
+            if (reason === 'status') {
+                return 'Something went wrong, so this may or may not have been done. ' +
+                    'Refresh the page to see where it stands.';
             }
             if (reason === 'timeout') {
                 return 'No answer came in time, so this may or may not have been done. ' +
@@ -162,6 +196,11 @@ if (typeof ajax_helpers === 'undefined') {
         // its one notice up rather than stacking another each time. A notice stays until it is closed, as it may
         // come long after the click that caused it. The message goes in as text, never as html.
         var max_notices = 3;
+
+        function transparent(el) {
+            var colour = window.getComputedStyle(el).backgroundColor;
+            return colour === 'transparent' || colour === 'rgba(0, 0, 0, 0)';
+        }
 
         function show_notice(message) {
             if (!document.body) {
@@ -193,11 +232,27 @@ if (typeof ajax_helpers === 'undefined') {
                 '<div class="ah-toast-content"></div>' +
                 '<button type="button" class="ah-close ah-close-sm" aria-label="Close">&times;</button>' +
                 '</div></div>';
-            notice.querySelector('.ah-toast-content').textContent = message;
-            notice.querySelector('.ah-close').addEventListener('click', function () {
+            var body = notice.querySelector('.ah-toast-body');
+            var content = notice.querySelector('.ah-toast-content');
+            var close = notice.querySelector('.ah-close');
+            content.textContent = message;
+            close.addEventListener('click', function () {
                 notice.remove();
             });
             container.appendChild(notice);
+            // Without ajax_helpers.css ({% init_ajax %} loads the script alone) the notice has no box of its own and
+            // is bare text over the page, so it is given a plain one. Only then: a stylesheet's own look, a theme's
+            // included, is left alone.
+            if (transparent(notice) && transparent(body)) {
+                notice.style.cssText = 'width: 350px; max-width: 100%; margin-bottom: 10px; font-size: 14px; ' +
+                    'border: 1px solid #f5c6cb; border-radius: 4px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); ' +
+                    'overflow: hidden;';
+                body.style.cssText = 'padding: 12px; color: #721c24; background-color: #f8d7da;';
+                body.firstElementChild.style.cssText = 'display: flex; align-items: flex-start;';
+                content.style.cssText = 'flex-grow: 1; margin: 0 8px;';
+                close.style.cssText = 'padding: 0; margin-left: 8px; background: transparent; border: 0; ' +
+                    'font-size: 16px; font-weight: bold; line-height: 1; color: #000; opacity: 0.5; cursor: pointer;';
+            }
             while (container.children.length > max_notices) {
                 container.removeChild(container.firstElementChild);
             }
@@ -343,7 +398,7 @@ if (typeof ajax_helpers === 'undefined') {
                 ajax_error();
                 if (config.error) {
                     config.error(response, reason);
-                } else {
+                } else if (!config.quiet) {
                     failed_unhandled(response, reason, method, config.url);
                 }
             }
@@ -413,10 +468,13 @@ if (typeof ajax_helpers === 'undefined') {
                 });
             }
             var on_error = options !== undefined ? options.error : undefined;
+            var quiet = options !== undefined && options.quiet;
             function failed(response, reason) {
                 ajax_error();
                 if (!on_error) {
-                    failed_unhandled(response, reason, 'post', url);
+                    if (!quiet) {
+                        failed_unhandled(response, reason, 'post', url);
+                    }
                     return;
                 }
                 try {
@@ -503,7 +561,7 @@ if (typeof ajax_helpers === 'undefined') {
             if (timeout === undefined) {
                 var timeout = 0
             }
-            var url, data, success, error;
+            var url, data, success, error, quiet;
             var response_type = 'text';
             if (typeof (ajax_data) === 'object') {
                 if (ajax_data.url !== undefined) {
@@ -514,6 +572,7 @@ if (typeof ajax_helpers === 'undefined') {
                     success = ajax_data.success
                 }
                 error = ajax_data.error;
+                quiet = ajax_data.quiet;
                 if (ajax_data.response_type !== undefined) {
                     response_type = ajax_data.response_type;
                 }
@@ -536,6 +595,7 @@ if (typeof ajax_helpers === 'undefined') {
                 contentType: 'application/json',
                 success: success,
                 error: error,
+                quiet: quiet,
                 response_type: response_type,
                 timeout: timeout,
             });
@@ -732,8 +792,7 @@ if (typeof ajax_helpers === 'undefined') {
                         },
                         // A tooltip that fails shows nothing, as before: it was asked for by a pointer passing
                         // over, which may have left already, and a notice would outlast the hover.
-                        error: function () {
-                        }
+                        quiet: true
                     });
                 });
                 el.addEventListener('mouseleave', function () {
@@ -786,19 +845,32 @@ if (typeof ajax_helpers === 'undefined') {
             }
         }
 
+        // The commands that post, which take quiet: a command from the server cannot carry an error function.
+        var posting_commands = ['ajax_post', 'element_count', 'get_attr'];
+
+        // A timer's posts are not something the user did, and one that fails is made again at the next tick, so they
+        // are quiet unless a command says otherwise: a server down for a moment (a restart, a laptop waking) does not
+        // put up a notice on every page that polls it.
+        function quiet_by_default(command) {
+            if (posting_commands.indexOf(command.function) === -1 || command.quiet !== undefined) {
+                return command;
+            }
+            return Object.assign({}, command, {quiet: true});
+        }
+
         var command_functions = {
             null: function (){
             },
 
             element_count: function(command){
                 command.data.count = query_all(command.selector).length;
-                ajax_helpers.post_json({url:command.url, data: command.data});
+                ajax_helpers.post_json({url:command.url, data: command.data, quiet: command.quiet});
             },
 
             get_attr: function(command){
                 var el = query_all(command.selector)[0];
                 command.data.val = el ? el.getAttribute(command.attr) : undefined;
-                ajax_helpers.post_json({url:command.url, data: command.data});
+                ajax_helpers.post_json({url:command.url, data: command.data, quiet: command.quiet});
             },
 
             timeout: function (command){
@@ -810,7 +882,7 @@ if (typeof ajax_helpers === 'undefined') {
             timer: function (command) {
                 var timer = window.setInterval(function () {
                     if (command.always || document.visibilityState === "visible") {
-                        ajax_helpers.process_commands([...command.commands]);
+                        ajax_helpers.process_commands(command.commands.map(quiet_by_default));
                     }
                 }, command.interval);
                 if (command.store !== undefined){
@@ -832,7 +904,7 @@ if (typeof ajax_helpers === 'undefined') {
             },
 
             ajax_post: function (command) {
-                ajax_helpers.post_json({url:command.url, data: command.data})
+                ajax_helpers.post_json({url:command.url, data: command.data, quiet: command.quiet})
             },
 
             send_form: function(command){
