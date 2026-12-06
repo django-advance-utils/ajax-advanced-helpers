@@ -499,6 +499,13 @@ self.add_page_command('timer', interval=5000, commands=[
 | `always` | bool | Run even when the tab is not visible |
 | `store` | string | Name for the timer (for later clearing) |
 
+The posts its `ajax_post`, `element_count`, `get_attr` and `send_form` commands make are quiet: one that
+fails shows nothing, and the next tick posts again. A server down for a moment does not put up a notice on
+every page that polls it. That includes the posts in the `commands` and `else_commands` a tick runs, such
+as an `if_selector`'s or a `timeout`'s, but not those an `on` binds, which run when the user acts. Give a
+command `quiet=False` to have the user told (see
+[`ajax_helpers.request_failed`](#ajax_helpersrequest_failedresponse-reason-request)).
+
 #### `clear_timers`
 Stop all timers stored under a given name.
 
@@ -576,6 +583,7 @@ self.add_command('ajax_post', url='/api/action/', data={'key': 'value'})
 |-----------|------|-------------|
 | `url` | string | Target URL |
 | `data` | dict | JSON data to send |
+| `quiet` | bool | Show nothing if it fails (as `post_json`'s `quiet`); `element_count`, `get_attr` and `send_form` take it too |
 
 #### `send_form`
 Submit a form via AJAX.
@@ -583,6 +591,8 @@ Submit a form via AJAX.
 ```python
 self.add_command('send_form', form_id='my-form')
 ```
+
+The command's other keys are posted with the form. `quiet` is not: it is the library's, as for `ajax_post`.
 
 ### File Operations
 
@@ -738,7 +748,8 @@ Set up a periodic timer that POSTs to the view.
 {% ajax_timer "refresh" 5000 %}
 ```
 
-Arguments: `name`, `interval_ms`.
+Arguments: `name`, `interval_ms`. Its posts are quiet, as a [`timer`](#timer)'s are: one that fails shows
+nothing, and the next posts again.
 
 ---
 
@@ -924,6 +935,9 @@ ajax_helpers.post_json({
     data: {button: 'save', pk: 42},
     error: function(response, reason) { /* see below */ },
 })
+
+// Shows nothing if it fails
+ajax_helpers.post_json({data: {button: 'preview'}, quiet: true})
 ```
 
 `error(response, reason)` is called once whenever the response is not handled to the end, after the busy
@@ -939,8 +953,10 @@ flag and the wait cursor are cleared:
 
 None of these prove the server did nothing: a timeout or a dropped connection can come after it has
 saved. Send the request again only if the handler is safe to repeat. If a `success` you pass throws, the
-exception is logged to the console and `error` is not called; so is an exception thrown by `error`. Without
-`error` a failure is handled as before.
+exception is logged to the console and `error` is not called; so is an exception thrown by `error`.
+
+Without `error` the user is told, unless `quiet: true` is passed: see
+[`ajax_helpers.request_failed`](#ajax_helpersrequest_failedresponse-reason-request).
 
 `'commands'` is reported wherever the response's commands are run for you: `post_data`, `send_form`,
 `get_content`, and `post_json` without a `success`. The exception is logged as well. The commands before
@@ -950,6 +966,59 @@ the page is busy runs later, outside the request, and a throw there is only logg
 
 The response is a fetch `Response` from `post_json` and `get_content`, and the `XMLHttpRequest`
 from `post_data` and `send_form`. Only `.status` reads the same on both.
+
+### `ajax_helpers.request_failed(response, reason, request)`
+
+Called when a request made by `post_json`, `get_content`, `post_data` or `send_form` fails, its caller
+passed no `error` and did not ask to be quiet, after the busy flag and the wait cursor are cleared.
+`response` and `reason` are as for `error` above; `request` is `{method, url}`, the method in lower case.
+
+The default shows a notice in the top right corner saying which failure it was, in the library's own
+toast (`.ah-toast`, with the `.toast-danger` body), and logs a line to the console. An error status is
+named only in the console line, as the number means nothing to the user:
+
+| `reason` | A post | A get |
+|----------|--------|-------|
+| `'status'`, 413 | This is too large to send. | the same |
+| `'status'`, any other 4xx | This could not be done. | Something went wrong. Please try again. |
+| `'status'`, 5xx | Something went wrong, so this may or may not have been done. Refresh the page to see where it stands. | Something went wrong. Please try again. |
+| `'timeout'` | No answer came in time, so this may or may not have been done. Refresh the page to see where it stands. | No answer came in time. Please try again. |
+| `'network'` | The connection was lost, so this may or may not have been done. Refresh the page to see where it stands. | The server could not be reached. Check your connection and try again. |
+| `'body'`, `'commands'` | This was sent, but its answer could not be shown. Refresh the page to see where it stands. | The answer could not be shown. Please try again. |
+
+A post is never offered as safe to send again once it may have reached the server: a 5xx (a proxy's 502
+or 504 often comes while the server is still saving), a timeout or a lost connection can all come after
+it has been done. A 4xx is the server refusing it, which sending it again would not change. A notice
+stays until it is closed. One already showing is not shown twice, so a request repeated while the server
+is down keeps one notice up, and at most three are shown at once. The page's own stylesheet styles it;
+on a page without `ajax_helpers.css` it gives itself a plain box.
+
+Nothing is shown for a request that fails because the page is being left. Once the page is hidden
+(`pagehide`) nothing is shown until it is shown again. A browser may stop the page's requests as soon as
+the leave starts, so a failure in the three seconds after `beforeunload` is held, and shown only if the
+page is still there by then: a download link fires `beforeunload` too, and so does a page that asks
+before it is left when the user stays.
+
+Not every request is worth a notice: one that only reads (a preview, a search as you type) or one made
+in the background. Those pass `quiet: true` (to `post_json`, or in `post_data`'s and `send_form`'s
+`options`), or an `error` of their own, which can do nothing. A tooltip's request is quiet, and so are
+the posts a [`timer`](#timer)'s commands make (as its section says) and those of
+[`{% ajax_timer %}`](#-ajax_timer-).
+
+```javascript
+ajax_helpers.post_json({data: {button: 'preview'}, quiet: true})
+// get_content takes no options: its third argument is its error. The second is still store.
+ajax_helpers.get_content(url, true, function () {})
+```
+
+Replace `request_failed` to word the notice your own way, or with a function that does nothing to show
+none on the page:
+
+```javascript
+ajax_helpers.request_failed = function (response, reason, request) {
+    my_page.show_error('Request failed: ' + reason);
+};
+```
 
 ### `ajax_helpers.send_form(form_id, extra_data, timeout, options)`
 
@@ -969,6 +1038,8 @@ ajax_helpers.post_data('/upload/', formData, 0, {
     error: function(xhr, reason) { /* as for post_json */ },
 })
 ```
+
+`options` also takes `quiet: true`, as `post_json` does.
 
 ### `ajax_helpers.get_content(url, store, error)`
 
@@ -1076,6 +1147,7 @@ self.add_command('my_command', data='hello')
 | `.drag_highlight` | Light blue background applied during drag-over |
 | `.upload-dropzone` | Styled drag-and-drop zone |
 | `.toast-danger`, `.toast-primary`, etc. | Bootstrap toast colour variants |
+| `#ah-notices`, `.ah-request-failed` | The container of the notices `request_failed` shows, and each notice |
 
 ---
 
